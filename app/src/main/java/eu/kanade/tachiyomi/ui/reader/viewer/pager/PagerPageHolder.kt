@@ -77,6 +77,10 @@ class PagerPageHolder(
         viewer.onManualZoomChanged(slot, scale, fit)
     }
 
+    override fun onBaseImageLoaded() {
+        viewer.onBaseImageLoaded(slot)
+    }
+
     private var progressIndicator: ReaderProgressIndicator? = null
     private var errorLayout: ReaderErrorBinding? = null
     private var failedPage: ReaderPage? = null

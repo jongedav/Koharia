@@ -71,9 +71,130 @@ class ComicSwipeTransitionDeviceTest {
     fun retainsPinchAcrossPreloadedPagesRightToLeft() = verifyRetainedZoom(ReadingMode.RIGHT_TO_LEFT)
 
     @Test
+    fun zoomedSlideKeepsBothPagesAlignedLeftToRight() = verifySlideFrames(ReadingMode.LEFT_TO_RIGHT)
+
+    @Test
+    fun zoomedSlideKeepsBothPagesAlignedRightToLeft() = verifySlideFrames(ReadingMode.RIGHT_TO_LEFT)
+
+    private fun verifySlideFrames(mode: ReadingMode) = withComic(
+        mode,
+        PageTransitionEffect.SLIDE,
+        retainZoom = true,
+    ) { scenario, viewer ->
+        val pager = viewer.pager
+        val direction = if (mode == ReadingMode.RIGHT_TO_LEFT) -1 else 1
+        val initial = pager.currentItem
+        val next = initial + direction
+        await(scenario, "Preloaded next page") { imageAt(viewer, next)?.isImageLoaded == true }
+        scenario.onActivity {
+            it.readerPreferences.navigateToPan.set(false)
+            pinch(checkNotNull(imageAt(viewer, initial)))
+        }
+        await(scenario, "Prepared viewport") {
+            val image = checkNotNull(imageAt(viewer, next))
+            !viewer.config.navigateToPan && kotlin.math.abs(image.scale / image.minScale - 1.25f) < 0.001f
+        }
+        for ((from, to) in listOf(initial to next, next to initial)) {
+            val travel = mutableListOf<Int>()
+            var aligned = true
+            var zoomPreserved = true
+            val observer = object : ViewTreeObserver.OnDrawListener {
+                override fun onDraw() {
+                    pager.post {
+                        val source = checkNotNull(imageAt(viewer, from))
+                        val destination = checkNotNull(imageAt(viewer, to))
+                        val sourcePage = source.parent as View
+                        val targetPage = destination.parent as View
+                        val sign = if (to > from) 1 else -1
+                        val offset = sign * (pager.scrollX - sourcePage.x.toInt())
+                        aligned = aligned && sign * (targetPage.x - sourcePage.x).toInt() == pager.width
+                        zoomPreserved = zoomPreserved &&
+                            kotlin.math.abs(source.scale / source.minScale - 1.25f) < 0.001f &&
+                            kotlin.math.abs(destination.scale / destination.minScale - 1.25f) < 0.001f
+                        travel += offset
+                    }
+                }
+            }
+            scenario.onActivity {
+                pager.viewTreeObserver.addOnDrawListener(observer)
+                if (to == next) viewer.moveToNext() else viewer.moveToPrevious()
+            }
+            try {
+                await(scenario, "Settled slide") { travel.lastOrNull() == pager.width }
+                scenario.onActivity {
+                    assertEquals(to, pager.currentItem)
+                    assertTrue("The page edges must stay together", aligned)
+                    assertTrue("Both pages must retain magnification", zoomPreserved)
+                    assertTrue(travel.any { it in 1 until pager.width })
+                    assertTrue(travel.zipWithNext().all { (a, b) -> a <= b })
+                    assertEquals(0f, (checkNotNull(imageAt(viewer, to)).parent as View).translationX, 0f)
+                }
+            } finally {
+                scenario.onActivity { pager.viewTreeObserver.removeOnDrawListener(observer) }
+            }
+        }
+    }
+
+    @Test
+    fun switchingToEInkFinishesZoomedSlideAndPreservesPreference() = withComic(
+        ReadingMode.LEFT_TO_RIGHT,
+        PageTransitionEffect.SLIDE,
+        retainZoom = true,
+    ) { scenario, viewer ->
+        val pager = viewer.pager
+        val initial = pager.currentItem
+        val eInk = Injekt.get<EInkPreferences>()
+        await(scenario, "Preloaded destination") { imageAt(viewer, initial + 1) != null }
+        scenario.onActivity {
+            it.readerPreferences.navigateToPan.set(false)
+            pinch(checkNotNull(imageAt(viewer, initial)))
+        }
+        await(scenario, "Page turn enabled") { !viewer.config.navigateToPan }
+        scenario.onActivity {
+            viewer.moveToNext()
+            eInk.enabled.set(true)
+        }
+        await(scenario, "Immediate E-Ink position") {
+            val target = imageAt(viewer, initial + 1)?.parent as? View ?: return@await false
+            viewer.config.pageTransitionEffect == PageTransitionEffect.NONE && target.x == pager.scrollX.toFloat()
+        }
+        awaitZoom(scenario, viewer, initial + 1, 1.25f)
+        scenario.onActivity {
+            assertEquals(PageTransitionEffect.SLIDE.value, it.readerPreferences.pagerPageTransitionEffect.get())
+            eInk.enabled.set(false)
+        }
+        await(scenario, "Slide restored") { viewer.config.pageTransitionEffect == PageTransitionEffect.SLIDE }
+    }
+
+    @Test
+    fun disablingRetentionRestoresUnselectedViewport() = withComic(
+        ReadingMode.LEFT_TO_RIGHT,
+        PageTransitionEffect.SLIDE,
+        retainZoom = true,
+    ) { scenario, viewer ->
+        val initial = viewer.pager.currentItem
+        val next = initial + 1
+        await(scenario, "Preloaded next page") { imageAt(viewer, next)?.isImageLoaded == true }
+        scenario.onActivity { pinch(checkNotNull(imageAt(viewer, initial))) }
+        await(scenario, "Prepared viewport") {
+            val image = checkNotNull(imageAt(viewer, next))
+            kotlin.math.abs(image.scale / image.minScale - 1.25f) < 0.001f
+        }
+        scenario.onActivity { it.readerPreferences.retainZoomBetweenPages.set(false) }
+        await(scenario, "Zoom retention disabled") { !viewer.config.zoomRetentionEnabled }
+        scenario.onActivity {
+            val slot = (viewer.pager.adapter as PagerViewerAdapter).slots[next] as PagerSlot.Pages
+            viewer.moveToPage(slot.first)
+        }
+        awaitZoom(scenario, viewer, next, 1f)
+        scenario.onActivity { viewer.moveToPrevious() }
+        awaitZoom(scenario, viewer, initial, 1.25f)
+    }
+
+    @Test
     fun disabledRetentionKeepsIndividualPageZoom() = withComic(
         ReadingMode.LEFT_TO_RIGHT,
-        PageTransitionEffect.NONE,
+        PageTransitionEffect.SLIDE,
     ) { scenario, viewer ->
         val initial = viewer.pager.currentItem
         scenario.onActivity {
@@ -168,7 +289,10 @@ class ComicSwipeTransitionDeviceTest {
         scenario.onActivity {
             val image = checkNotNull(imageAt(viewer, next))
             val start = checkNotNull(image.viewToSourceCoord(if (rtl) image.width.toFloat() else 0f, 0f))
-            assertEquals(if (rtl) image.sWidth.toFloat() else 0f, start.x, 1f)
+            // A tall page can still be narrower than the viewport at 1.25x. The reader
+            // centers it horizontally in that case, leaving equal margins on both sides.
+            val margin = ((image.width / image.scale - image.sWidth) / 2f).coerceAtLeast(0f)
+            assertEquals(if (rtl) image.sWidth + margin else -margin, start.x, 1f)
             assertEquals(0f, start.y, 1f)
             val slot = (viewer.pager.adapter as PagerViewerAdapter).slots[initial] as PagerSlot.Pages
             viewer.moveToPage(slot.first)

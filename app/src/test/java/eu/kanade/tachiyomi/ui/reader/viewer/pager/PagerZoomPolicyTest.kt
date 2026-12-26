@@ -2,9 +2,28 @@ package eu.kanade.tachiyomi.ui.reader.viewer.pager
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class PagerZoomPolicyTest {
+    @Test
+    fun `slide eases from the current drag offset to the target in either direction`() {
+        for (direction in listOf(-1, 1)) {
+            val start = 480
+            val end = start + direction * 720
+            var previous = 0f
+            for (step in 0..720) {
+                val scroll = start + direction * step
+                val travel = step - direction * PagerZoomPolicy.slideOffset(start, end, scroll)
+                assertTrue(travel in previous..720f)
+                if (step == 0) assertEquals(0f, travel)
+                if (step == 360) assertTrue(travel < 180f)
+                previous = travel
+            }
+            assertEquals(720f, previous)
+        }
+    }
+
     @Test
     fun `magnification is relative to each page fit`() {
         assertEquals(1.25f, PagerZoomPolicy.multiplier(0.625f, 0.5f))

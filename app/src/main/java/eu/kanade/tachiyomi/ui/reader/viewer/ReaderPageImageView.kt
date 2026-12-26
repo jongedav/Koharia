@@ -2,11 +2,13 @@ package eu.kanade.tachiyomi.ui.reader.viewer
 
 import android.content.Context
 import android.graphics.Matrix
+import android.graphics.Picture
 import android.graphics.PointF
 import android.graphics.RectF
 import android.graphics.drawable.Animatable
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
+import android.os.Build
 import android.util.AttributeSet
 import android.view.GestureDetector
 import android.view.MotionEvent
@@ -29,6 +31,7 @@ import coil3.request.crossfade
 import coil3.size.Precision
 import coil3.size.ViewSizeResolver
 import com.davemorrissey.labs.subscaleview.ImageSource
+import com.davemorrissey.labs.subscaleview.ImageViewState
 import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView
 import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView.EASE_IN_OUT_QUAD
 import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView.EASE_OUT_QUAD
@@ -104,8 +107,16 @@ open class ReaderPageImageView @JvmOverloads constructor(
 
     protected open fun onManualZoomChanged(scale: Float, fit: Float) {}
 
-    internal fun applyRetainedZoom() {
-        val multiplier = retainedZoom ?: return
+    protected open fun onBaseImageLoaded() {}
+
+    internal val isStaticImage: Boolean get() = pageView is SubsamplingScaleImageView
+
+    private data class PreparedViewport(val multiplier: Float, val previous: ImageViewState)
+
+    private var preparedViewport: PreparedViewport? = null
+
+    internal fun applyRetainedZoom(multiplier: Float? = retainedZoom) {
+        if (multiplier == null) return
         val image = pageView as? SubsamplingScaleImageView ?: return
         if (!image.isReady) return
         val anchor = when (config?.zoomStartPosition) {
@@ -115,6 +126,32 @@ open class ReaderPageImageView @JvmOverloads constructor(
             null -> return
         }
         image.setRelativeZoom(multiplier, anchor)
+    }
+
+    internal fun prepareZoomedViewport(multiplier: Float) {
+        val image = pageView as? SubsamplingScaleImageView ?: return
+        // A Picture can record hardware bitmaps only on Android 9 and later.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
+        if (!image.isReady || !image.isImageLoaded || preparedViewport?.multiplier == multiplier) return
+        val previous = preparedViewport?.previous ?: image.state ?: return
+        applyRetainedZoom(multiplier)
+        // Offscreen pager children can be culled. Run the normal draw once to request the
+        // visible tiles for the new viewport, without retaining a bitmap or a display list.
+        val picture = Picture()
+        val canvas = picture.beginRecording(image.width, image.height)
+        try {
+            image.draw(canvas)
+            preparedViewport = PreparedViewport(multiplier, previous)
+        } finally {
+            picture.endRecording()
+        }
+    }
+
+    internal fun cancelZoomPreparation() {
+        val previous = preparedViewport?.previous ?: return
+        preparedViewport = null
+        val image = pageView as? SubsamplingScaleImageView ?: return
+        image.setScaleAndCenter(previous.scale, previous.center)
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
@@ -186,6 +223,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
     }
 
     open fun onPageSelected(forward: Boolean) {
+        preparedViewport = null
         with(pageView as? SubsamplingScaleImageView) {
             if (this == null) return
             if (isReady) {
@@ -198,6 +236,10 @@ open class ReaderPageImageView @JvmOverloads constructor(
                             refreshResampling()
                             landscapeZoom(forward)
                             this@ReaderPageImageView.onImageLoaded()
+                        }
+
+                        override fun onImageLoaded() {
+                            onBaseImageLoaded()
                         }
 
                         override fun onImageLoadError(e: Exception) {
@@ -281,6 +323,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
     }
 
     fun recycle() {
+        preparedViewport = null
         cancelLandscapeZoom()
         pageView?.let {
             when (it) {
@@ -535,6 +578,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
         config: Config,
         preview: ReaderImagePreview? = null,
     ) = (pageView as? SubsamplingScaleImageView)?.apply {
+        preparedViewport = null
         setDoubleTapZoomDuration(config.zoomDuration.getSystemScaledDuration())
         setMinimumScaleType(config.minimumScaleType)
         setMinimumDpi(1) // Just so that very small image will be fit for initial load
@@ -546,6 +590,10 @@ open class ReaderPageImageView @JvmOverloads constructor(
                     refreshResampling()
                     if (isVisibleOnScreen()) landscapeZoom(true)
                     this@ReaderPageImageView.onImageLoaded()
+                }
+
+                override fun onImageLoaded() {
+                    onBaseImageLoaded()
                 }
 
                 override fun onImageLoadError(e: Exception) {
