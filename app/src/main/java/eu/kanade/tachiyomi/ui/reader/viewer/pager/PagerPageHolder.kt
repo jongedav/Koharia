@@ -70,6 +70,13 @@ class PagerPageHolder(
     override val item: PagerSlot.Pages
         get() = slot
 
+    override val retainedZoom: Float?
+        get() = viewer.zoomFor(slot)
+
+    override fun onManualZoomChanged(scale: Float, fit: Float) {
+        viewer.onManualZoomChanged(slot, scale, fit)
+    }
+
     private var progressIndicator: ReaderProgressIndicator? = null
     private var errorLayout: ReaderErrorBinding? = null
     private var failedPage: ReaderPage? = null

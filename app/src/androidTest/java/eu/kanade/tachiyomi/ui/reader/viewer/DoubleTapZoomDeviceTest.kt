@@ -138,28 +138,28 @@ class DoubleTapZoomDeviceTest {
         }
         return current
     }
+}
 
-    /** Two taps inside the double tap timeout, at the center of the image. */
-    private fun dispatchDoubleTap(target: View) {
-        val downTime = SystemClock.uptimeMillis()
-        val taps = listOf(
-            downTime to MotionEvent.ACTION_DOWN,
-            downTime + 20L to MotionEvent.ACTION_UP,
-            downTime + 80L to MotionEvent.ACTION_DOWN,
-            downTime + 100L to MotionEvent.ACTION_UP,
+/** Two taps inside the double tap timeout, at the center of the image. */
+internal fun dispatchDoubleTap(target: View) {
+    val downTime = SystemClock.uptimeMillis()
+    val taps = listOf(
+        downTime to MotionEvent.ACTION_DOWN,
+        downTime + 20L to MotionEvent.ACTION_UP,
+        downTime + 80L to MotionEvent.ACTION_DOWN,
+        downTime + 100L to MotionEvent.ACTION_UP,
+    )
+    taps.forEach { (eventTime, action) ->
+        val event = MotionEvent.obtain(
+            downTime,
+            eventTime,
+            action,
+            target.width / 2f,
+            target.height / 2f,
+            0,
         )
-        taps.forEach { (eventTime, action) ->
-            val event = MotionEvent.obtain(
-                downTime,
-                eventTime,
-                action,
-                target.width / 2f,
-                target.height / 2f,
-                0,
-            )
-            event.source = InputDevice.SOURCE_TOUCHSCREEN
-            target.dispatchTouchEvent(event)
-            event.recycle()
-        }
+        event.source = InputDevice.SOURCE_TOUCHSCREEN
+        target.dispatchTouchEvent(event)
+        event.recycle()
     }
 }

@@ -9,6 +9,16 @@ import tachiyomi.core.common.preference.InMemoryPreferenceStore
 
 class ReaderCommonPreferencesTest {
     @Test
+    fun `zoom retention is opt in and independent of double tap zoom`() {
+        val preferences = ReaderPreferences(InMemoryPreferenceStore())
+        assertFalse(preferences.retainZoomBetweenPages.get())
+        preferences.pagerDoubleTapZoomEnabled.set(false)
+        preferences.retainZoomBetweenPages.set(true)
+        assertTrue(preferences.retainZoomBetweenPages.get())
+        assertFalse(preferences.pagerDoubleTapZoomEnabled.get())
+    }
+
+    @Test
     fun `page turn sensitivity defaults to existing behavior without changing swipe enablement`() {
         val preferences = ReaderPreferences(InMemoryPreferenceStore())
 

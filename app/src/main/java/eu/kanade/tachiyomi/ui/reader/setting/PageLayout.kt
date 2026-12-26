@@ -16,6 +16,8 @@ enum class PageLayout(val value: Int) {
     val usesContentAwarePairing: Boolean
         get() = this == AUTOMATIC_DOUBLE_PAGES
 
+    fun supportsZoomRetention(splitWidePages: Boolean): Boolean = this == SINGLE_PAGE && !splitWidePages
+
     companion object {
         // Value 2 was the original automatic landscape mode, so it remains the double-preferring option.
         val selectableEntries = listOf(SINGLE_PAGE, DOUBLE_PAGES, AUTOMATIC_SINGLE_PAGE, AUTOMATIC_DOUBLE_PAGES)

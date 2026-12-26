@@ -603,6 +603,8 @@
     <string name="pref_page_rotate">Rotate wide pages to fit</string>
     <string name="pref_page_rotate_invert">Flip orientation of rotated wide pages</string>
     <string name="pref_double_tap_zoom">Double tap to zoom</string>
+    <string name="pref_retain_zoom_between_pages">Retain zoom between pages</string>
+    <string name="pref_retain_zoom_between_pages_summary">For static comic images in left-to-right or right-to-left reading. Select Single page and turn off Split wide pages.</string>
     <string name="pref_cutout_short">Show content in cutout area</string>
     <string name="pref_page_transitions">Animate page transitions</string>
     <string name="pref_page_transition_effect">Page transition</string>

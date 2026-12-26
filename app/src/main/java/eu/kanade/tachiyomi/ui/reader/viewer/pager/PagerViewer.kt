@@ -92,6 +92,30 @@ abstract class PagerViewer(val activity: ReaderActivity) : Viewer {
      */
     private var currentSlot: PagerSlot? = null
 
+    // Null leaves the initial viewport alone. An explicit 1x also resets previously visited pages.
+    private var retainedZoom: Float? = null
+    private var dragPreview: PagerSlot.Pages? = null
+
+    internal fun clearRetainedZoom() {
+        retainedZoom = null
+        dragPreview = null
+    }
+
+    internal fun onManualZoomChanged(slot: PagerSlot.Pages, scale: Float, fit: Float) {
+        if (slot == currentSlot && canRetainZoom(slot)) {
+            retainedZoom = PagerZoomPolicy.multiplier(scale, fit)
+        }
+    }
+
+    internal fun zoomFor(slot: PagerSlot.Pages): Float? {
+        if (slot != currentSlot && slot != dragPreview) return null
+        return retainedZoom?.takeIf { canRetainZoom(slot) }
+    }
+
+    private fun canRetainZoom(slot: PagerSlot.Pages): Boolean =
+        scope.isActive && config.zoomRetentionEnabled && slot.second == null &&
+            slot.first.isComicImage && slot.first !is InsertPage
+
     fun mergedPagesFor(page: ReaderPage): List<ReaderPage>? {
         val slot = currentSlot as? PagerSlot.Pages ?: return null
         if (!slot.contains(page) || slot.second == null) return null
@@ -175,6 +199,15 @@ abstract class PagerViewer(val activity: ReaderActivity) : Viewer {
         }
 
     private val pagerListener = object : ViewPager.SimpleOnPageChangeListener() {
+        override fun onPageScrolled(position: Int, positionOffset: Float, positionOffsetPixels: Int) {
+            // A native drag exposes the next holder before ViewPager commits the selection.
+            if (!userDragSelectionPending || retainedZoom == null || positionOffsetPixels == 0) return
+            val target = adapter.slots.getOrNull(if (position == pager.currentItem) position + 1 else position)
+            if (target !is PagerSlot.Pages || target == currentSlot || target == dragPreview) return
+            dragPreview = target
+            getPageHolder(target.first)?.applyRetainedZoom()
+        }
+
         override fun onPageSelected(position: Int) {
             if (eu.kanade.tachiyomi.BuildConfig.DEBUG &&
                 android.util.Log.isLoggable("PagerInputTrace", android.util.Log.DEBUG)
@@ -225,7 +258,10 @@ abstract class PagerViewer(val activity: ReaderActivity) : Viewer {
                 cancelPendingPageTurn()
             }
             isIdle = state == ViewPager.SCROLL_STATE_IDLE
-            if (isIdle) userDragSelectionPending = false
+            if (isIdle) {
+                userDragSelectionPending = false
+                dragPreview = null
+            }
         }
     }
 
@@ -314,6 +350,7 @@ abstract class PagerViewer(val activity: ReaderActivity) : Viewer {
         }
 
         config.doublePageLayoutChangedListener = {
+            if (!config.zoomRetentionEnabled) clearRetainedZoom()
             updateRenderAheadLimit()
             val state = configurationState()
             val selectedAnchor = layoutRestoreAnchor ?: stableSlotAnchor ?: (currentSlot as? PagerSlot.Pages)?.first
@@ -370,6 +407,7 @@ abstract class PagerViewer(val activity: ReaderActivity) : Viewer {
     }
 
     override fun destroy() {
+        clearRetainedZoom()
         pendingPageSplits.clear()
         cancelPendingPageTurn()
         pageFlipController.cancel()
@@ -445,9 +483,12 @@ abstract class PagerViewer(val activity: ReaderActivity) : Viewer {
                     pendingProgressCommitAnchor = null
                 }
             }
+            val needsZoom = slot != currentSlot && slot != dragPreview
             currentSlot = slot
+            dragPreview = null
             when (slot) {
                 is PagerSlot.Pages -> {
+                    if (needsZoom && retainedZoom != null) getPageHolder(slot.first)?.applyRetainedZoom()
                     val selectionAnchor = when (cause) {
                         PageChangeCause.USER_NAVIGATION -> slot.progressPage.also {
                             pendingProgressCommitAnchor = it

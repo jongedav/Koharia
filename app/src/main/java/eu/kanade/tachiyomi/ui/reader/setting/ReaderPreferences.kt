@@ -147,6 +147,11 @@ class ReaderPreferences(
         true,
     )
 
+    val retainZoomBetweenPages: Preference<Boolean> = preferenceStore.getBoolean(
+        "pref_retain_zoom_between_pages",
+        false,
+    )
+
     val imageScaleType: Preference<Int> = preferenceStore.getInt("pref_image_scale_type_key", 1)
 
     val zoomStart: Preference<Int> = preferenceStore.getInt("pref_zoom_start_key", 1)

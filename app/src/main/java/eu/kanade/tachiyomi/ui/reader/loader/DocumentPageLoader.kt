@@ -119,7 +119,7 @@ internal class DocumentPageLoader(
 
     private fun createPages(owner: DocumentSession): List<ReaderPage> {
         return List(owner.pageCount) { index ->
-            ReaderPage(index).apply {
+            ReaderPage(index, isComicImage = false).apply {
                 bitmap = { obtainBitmap(owner, index) }
                 status = Page.State.Ready
             }

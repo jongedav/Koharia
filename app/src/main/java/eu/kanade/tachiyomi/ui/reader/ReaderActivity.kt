@@ -268,7 +268,7 @@ class ReaderActivity : BaseActivity() {
     private val sharedAppPreferences = Injekt.get<SharedAppPreferences>()
     private val eInkPreferences = Injekt.get<EInkPreferences>()
     val readerPreferences: ReaderPreferences by lazy { viewModel.readerPreferences }
-    private val useEpubSettings: Boolean by lazy {
+    internal val useEpubSettings: Boolean by lazy {
         intent.getBooleanExtra(EXTRA_USE_EPUB_SETTINGS, false)
     }
     val basePreferences: BasePreferences by lazy { sharedAppPreferences.basePreferences() }

@@ -840,6 +840,12 @@ object SettingsReaderScreen : SearchableSettings {
                     title = stringResource(MR.strings.pref_double_tap_zoom),
                 ),
                 Preference.PreferenceItem.SwitchPreference(
+                    preference = readerPreferences.retainZoomBetweenPages,
+                    title = stringResource(MR.strings.pref_retain_zoom_between_pages),
+                    subtitle = stringResource(MR.strings.pref_retain_zoom_between_pages_summary),
+                    enabled = pageLayout.supportsZoomRetention(dualPageSplit),
+                ),
+                Preference.PreferenceItem.SwitchPreference(
                     preference = readerPreferences.navigateToPan,
                     title = stringResource(MR.strings.pref_navigate_pan),
                     enabled = navMode != 5,

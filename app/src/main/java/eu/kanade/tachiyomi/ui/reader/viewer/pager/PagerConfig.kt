@@ -74,6 +74,14 @@ class PagerConfig(
     var doubleTapZoomEnabled = true
         private set
 
+    private var retainZoomBetweenPages = readerPreferences.retainZoomBetweenPages.get()
+
+    val zoomRetentionEnabled: Boolean
+        get() = retainZoomBetweenPages &&
+            viewer.pager.horizontalPaging &&
+            !viewer.activity.useEpubSettings &&
+            pageLayout.supportsZoomRetention(dualPageSplit)
+
     var navigateToPan = false
         private set
 
@@ -110,6 +118,9 @@ class PagerConfig(
 
         readerPreferences.pagerDoubleTapZoomEnabled
             .register({ doubleTapZoomEnabled = it }, { imagePropertyChangedListener?.invoke() })
+
+        readerPreferences.retainZoomBetweenPages
+            .register({ retainZoomBetweenPages = it }, { if (!it) viewer.clearRetainedZoom() })
 
         readerPreferences.navigateToPan
             .register({ navigateToPan = it })

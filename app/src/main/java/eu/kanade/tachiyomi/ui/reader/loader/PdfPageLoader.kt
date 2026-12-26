@@ -73,7 +73,7 @@ internal class PdfPageLoader(
 
     override suspend fun getPages(): List<ReaderPage> {
         val loadedPages = List(renderer.pageCount) { index ->
-            ReaderPage(index).apply {
+            ReaderPage(index, isComicImage = false).apply {
                 bitmap = { obtainBitmap(index) }
                 status = Page.State.Queue
             }

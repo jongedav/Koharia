@@ -7,6 +7,18 @@ import org.junit.jupiter.api.Test
 
 class PagerLayoutPolicyTest {
     @Test
+    fun `only explicit single page without splitting supports zoom retention`() {
+        for (layout in PageLayout.entries) {
+            assertFalse(layout.supportsZoomRetention(splitWidePages = true))
+            if (layout == PageLayout.SINGLE_PAGE) {
+                assertTrue(layout.supportsZoomRetention(splitWidePages = false))
+            } else {
+                assertFalse(layout.supportsZoomRetention(splitWidePages = false))
+            }
+        }
+    }
+
+    @Test
     fun `automatic double splits in portrait and restores whole images in landscape with either split preference`() {
         for (split in listOf(false, true)) {
             val portrait = PagerLayoutPolicy.resolve(PageLayout.AUTOMATIC_DOUBLE_PAGES, split, true, false)

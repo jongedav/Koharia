@@ -8,6 +8,7 @@ open class ReaderPage(
     index: Int,
     url: String = "",
     imageUrl: String? = null,
+    internal val isComicImage: Boolean = true,
     var stream: (() -> InputStream)? = null,
 ) : Page(index, url, imageUrl, null) {
 

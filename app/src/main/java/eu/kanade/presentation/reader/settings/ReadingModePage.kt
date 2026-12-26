@@ -168,10 +168,24 @@ private fun ColumnScope.PagerViewerSettings(
         pref = screenModel.preferences.pagerDoubleTapZoomEnabled,
     )
 
-    ReaderSettingsGroupDivider()
-
     val pageLayoutValue by screenModel.preferences.pageLayout.collectAsState()
     val pageLayout = PageLayout.fromPreference(pageLayoutValue)
+    val dualPageSplitPaged by screenModel.preferences.dualPageSplitPaged.collectAsState()
+    if (supportsDoublePages) {
+        CheckboxItem(
+            label = stringResource(MR.strings.pref_retain_zoom_between_pages),
+            pref = screenModel.preferences.retainZoomBetweenPages,
+            enabled = pageLayout.supportsZoomRetention(dualPageSplitPaged),
+        )
+        Text(
+            text = stringResource(MR.strings.pref_retain_zoom_between_pages_summary),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 16.dp),
+        )
+    }
+    ReaderSettingsGroupDivider()
+
     val effectivePageLayout = if (!supportsDoublePages && pageLayout.usesDoublePages) {
         PageLayout.SINGLE_PAGE
     } else {
@@ -214,7 +228,6 @@ private fun ColumnScope.PagerViewerSettings(
 
     ReaderSettingsGroupDivider()
 
-    val dualPageSplitPaged by screenModel.preferences.dualPageSplitPaged.collectAsState()
     CheckboxItem(
         label = stringResource(MR.strings.pref_dual_page_split),
         checked = dualPageSplitPaged,

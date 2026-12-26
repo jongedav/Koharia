@@ -3,8 +3,11 @@ package eu.kanade.tachiyomi.ui.reader.viewer.pager
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.SystemClock
+import android.view.InputDevice
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewTreeObserver
 import androidx.core.view.children
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -19,6 +22,7 @@ import eu.kanade.tachiyomi.ui.reader.setting.ReaderOrientation
 import eu.kanade.tachiyomi.ui.reader.setting.ReadingMode
 import eu.kanade.tachiyomi.ui.reader.transition.PageTransitionEffect
 import eu.kanade.tachiyomi.ui.reader.transition.PageTurnSensitivity
+import eu.kanade.tachiyomi.ui.reader.viewer.dispatchDoubleTap
 import koharia.connection.ConnectionPreferences
 import koharia.connection.LibraryConnectionProfile
 import koharia.connection.SharedAppPreferences
@@ -61,6 +65,219 @@ class ComicSwipeTransitionDeviceTest {
     fun fadeStillTransformsNativeDragging() = verify(ReadingMode.LEFT_TO_RIGHT, PageTransitionEffect.FADE)
 
     @Test
+    fun retainsPinchAcrossPreloadedPagesLeftToRight() = verifyRetainedZoom(ReadingMode.LEFT_TO_RIGHT)
+
+    @Test
+    fun retainsPinchAcrossPreloadedPagesRightToLeft() = verifyRetainedZoom(ReadingMode.RIGHT_TO_LEFT)
+
+    @Test
+    fun disabledRetentionKeepsIndividualPageZoom() = withComic(
+        ReadingMode.LEFT_TO_RIGHT,
+        PageTransitionEffect.NONE,
+    ) { scenario, viewer ->
+        val initial = viewer.pager.currentItem
+        scenario.onActivity {
+            pinch(checkNotNull(imageAt(viewer, initial)))
+            viewer.moveToNext()
+        }
+        awaitZoom(scenario, viewer, initial + 1, 1f)
+        scenario.onActivity { viewer.moveToPrevious() }
+        awaitZoom(scenario, viewer, initial, 1.25f)
+    }
+
+    @Test
+    fun widePageAutoZoomDoesNotOverrideManualMagnification() = withComic(
+        ReadingMode.LEFT_TO_RIGHT,
+        PageTransitionEffect.NONE,
+        retainZoom = true,
+    ) { scenario, viewer ->
+        val initial = viewer.pager.currentItem
+        scenario.onActivity {
+            pinch(checkNotNull(imageAt(viewer, initial)))
+            viewer.moveToPage(checkNotNull(it.viewModel.state.value.currentChapter?.pages)[3])
+        }
+        awaitZoom(scenario, viewer, initial + 2, 1.25f)
+        // The reader schedules landscape zoom after 500 ms and animates it for another 500 ms.
+        SystemClock.sleep(1200)
+        scenario.onActivity {
+            val wide = checkNotNull(imageAt(viewer, initial + 2))
+            assertTrue(wide.sWidth > wide.sHeight)
+            assertEquals(1.25f, wide.scale / wide.minScale, 0.001f)
+        }
+    }
+
+    @Test
+    fun preloadedPageIsZoomedOnFirstDragFrameBeforeSelection() = withComic(
+        ReadingMode.LEFT_TO_RIGHT,
+        PageTransitionEffect.SLIDE,
+        retainZoom = true,
+    ) { scenario, viewer ->
+        val pager = viewer.pager
+        val initial = pager.currentItem
+        await(scenario, "Preloaded destination") { imageAt(viewer, initial + 1) != null }
+        var firstFrameZoom: Float? = null
+        scenario.onActivity {
+            pinch(checkNotNull(imageAt(viewer, initial)))
+            val destination = checkNotNull(imageAt(viewer, initial + 1))
+            assertTrue(pager.beginFakeDrag())
+            pager.viewTreeObserver.addOnDrawListener(object : ViewTreeObserver.OnDrawListener {
+                override fun onDraw() {
+                    // Sample after the image has applied its pending scale during this frame.
+                    pager.post {
+                        pager.viewTreeObserver.removeOnDrawListener(this)
+                        if (firstFrameZoom == null) firstFrameZoom = destination.scale / destination.minScale
+                    }
+                }
+            })
+            pager.fakeDragBy(-pager.width / 4f)
+        }
+        try {
+            await(scenario, "First drag frame") { firstFrameZoom != null }
+            scenario.onActivity {
+                assertEquals(initial, pager.currentItem)
+                assertEquals(1.25f, checkNotNull(firstFrameZoom), 0.001f)
+            }
+        } finally {
+            scenario.onActivity { pager.endFakeDrag() }
+        }
+    }
+
+    private fun verifyRetainedZoom(mode: ReadingMode) = withComic(
+        mode,
+        PageTransitionEffect.SLIDE,
+        retainZoom = true,
+    ) { scenario, viewer ->
+        val rtl = mode == ReadingMode.RIGHT_TO_LEFT
+        val initial = viewer.pager.currentItem
+        val next = initial + if (rtl) -1 else 1
+        await(scenario, "Preloaded destination") { imageAt(viewer, next) != null }
+        scenario.onActivity {
+            pinch(checkNotNull(imageAt(viewer, initial)))
+            viewer.moveToNext()
+        }
+        await(scenario, "Pan to the reading edge") {
+            val image = checkNotNull(imageAt(viewer, initial))
+            val bounds = checkNotNull(image.viewToSourceCoord(if (rtl) 0f else image.width.toFloat(), 0f))
+            if (rtl) bounds.x < 1f else bounds.x > image.sWidth - 1f
+        }
+        scenario.onActivity {
+            assertEquals(initial, viewer.pager.currentItem)
+            swipe(viewer.pager, mode)
+        }
+        awaitZoom(scenario, viewer, next, 1.25f)
+        scenario.onActivity {
+            val image = checkNotNull(imageAt(viewer, next))
+            val start = checkNotNull(image.viewToSourceCoord(if (rtl) image.width.toFloat() else 0f, 0f))
+            assertEquals(if (rtl) image.sWidth.toFloat() else 0f, start.x, 1f)
+            assertEquals(0f, start.y, 1f)
+            val slot = (viewer.pager.adapter as PagerViewerAdapter).slots[initial] as PagerSlot.Pages
+            viewer.moveToPage(slot.first)
+        }
+        awaitZoom(scenario, viewer, initial, 1.25f)
+        scenario.onActivity {
+            val image = checkNotNull(imageAt(viewer, initial))
+            val start = checkNotNull(image.viewToSourceCoord(if (rtl) image.width.toFloat() else 0f, 0f))
+            assertEquals(if (rtl) image.sWidth.toFloat() else 0f, start.x, 1f)
+            dispatchDoubleTap(image)
+        }
+        awaitZoom(scenario, viewer, initial, 2f)
+        scenario.onActivity { dispatchDoubleTap(checkNotNull(imageAt(viewer, initial))) }
+        awaitZoom(scenario, viewer, initial, 1f)
+        scenario.onActivity { viewer.moveToNext() }
+        awaitZoom(scenario, viewer, next, 1f)
+    }
+
+    @Test
+    fun retainsZoomAcrossIssuesAndClearsItWhenDisabled() = withComic(
+        ReadingMode.LEFT_TO_RIGHT,
+        PageTransitionEffect.NONE,
+        eInk = true,
+        retainZoom = true,
+    ) { scenario, viewer ->
+        val initial = viewer.pager.currentItem
+        scenario.onActivity {
+            pinch(checkNotNull(imageAt(viewer, initial)))
+        }
+        awaitZoom(scenario, viewer, initial, 1.25f)
+        scenario.onActivity { viewer.moveToPage(checkNotNull(it.viewModel.state.value.currentChapter?.pages).last()) }
+        awaitZoom(scenario, viewer, initial + 3, 1.25f)
+        scenario.onActivity {
+            viewer.handleKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_PAGE_DOWN))
+        }
+        await(scenario, "Chapter transition with preloaded next issue") {
+            val adapter = viewer.pager.adapter as PagerViewerAdapter
+            adapter.currentSlot() is PagerSlot.Transition &&
+                adapter.slots.getOrNull(viewer.pager.currentItem + 1) is PagerSlot.Pages
+        }
+        scenario.onActivity { viewer.moveToNext() }
+        await(scenario, "Next issue") {
+            val slot = (viewer.pager.adapter as PagerViewerAdapter).currentSlot() as? PagerSlot.Pages
+            slot?.first?.chapter?.chapter?.chapter_number == 2f
+        }
+        val target = viewer.pager.currentItem
+        awaitZoom(scenario, viewer, target, 1.25f)
+        scenario.onActivity { it.readerPreferences.retainZoomBetweenPages.set(false) }
+        await(scenario, "Zoom retention disabled") { !viewer.config.zoomRetentionEnabled }
+        scenario.onActivity { it.readerPreferences.retainZoomBetweenPages.set(true) }
+        await(scenario, "Zoom retention enabled") { viewer.config.zoomRetentionEnabled }
+        scenario.onActivity {
+            viewer.moveToPage(checkNotNull(it.viewModel.state.value.currentChapter?.pages).last())
+        }
+        awaitZoom(scenario, viewer, target + 4, 1f)
+    }
+
+    private fun imageAt(viewer: PagerViewer, position: Int): SubsamplingScaleImageView? {
+        val slot = (viewer.pager.adapter as PagerViewerAdapter).slots.getOrNull(position)
+        return viewer.pager.children.filterIsInstance<PagerPageHolder>().firstOrNull { it.slot == slot }
+            ?.children?.filterIsInstance<SubsamplingScaleImageView>()?.firstOrNull { it.isReady }
+    }
+
+    private fun awaitZoom(
+        scenario: ActivityScenario<ReaderActivity>,
+        viewer: PagerViewer,
+        position: Int,
+        ratio: Float,
+    ) {
+        await(scenario, "Page $position at ${ratio}x") {
+            val image = imageAt(viewer, position) ?: return@await false
+            viewer.pager.currentItem == position && kotlin.math.abs(image.scale / image.minScale - ratio) < 0.001f
+        }
+    }
+
+    private fun pinch(image: SubsamplingScaleImageView) {
+        val down = SystemClock.uptimeMillis()
+        val properties = Array(2) { index ->
+            MotionEvent.PointerProperties().apply {
+                id = index
+                toolType = MotionEvent.TOOL_TYPE_FINGER
+            }
+        }
+        val actions = listOf(
+            MotionEvent.ACTION_DOWN,
+            MotionEvent.ACTION_POINTER_DOWN or (1 shl 8),
+            MotionEvent.ACTION_MOVE,
+            MotionEvent.ACTION_POINTER_UP or (1 shl 8),
+            MotionEvent.ACTION_UP,
+        )
+        actions.forEachIndexed { index, action ->
+            val distance = image.width * if (index < 2) 0.2f else 0.25f
+            val points = Array(2) { pointer ->
+                MotionEvent.PointerCoords().apply {
+                    x = image.width / 2f + if (pointer == 0) -distance else distance
+                    y = image.height / 2f
+                    pressure = 1f
+                }
+            }
+            val event = MotionEvent.obtain(
+                down, down + index * 30L, action, if (index == 0 || index == 4) 1 else 2,
+                properties, points, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0,
+            )
+            image.dispatchTouchEvent(event)
+            event.recycle()
+        }
+    }
+
+    @Test
     fun commonSensitivityControlsShortComicSwipes() {
         for (mode in listOf(ReadingMode.LEFT_TO_RIGHT, ReadingMode.RIGHT_TO_LEFT, ReadingMode.VERTICAL)) {
             verify(mode, PageTransitionEffect.NONE, checkSensitivity = true)
@@ -75,6 +292,66 @@ class ComicSwipeTransitionDeviceTest {
         effect: PageTransitionEffect,
         checkSensitivity: Boolean = false,
         eInk: Boolean = false,
+    ) = withComic(mode, effect, eInk) { scenario, viewer ->
+        val states = mutableListOf<Int>()
+        var initialItem = 0
+        val delta = if (mode == ReadingMode.RIGHT_TO_LEFT) -1 else 1
+        if (checkSensitivity) {
+            scenario.onActivity {
+                initialItem = viewer.pager.currentItem
+                it.readerPreferences.pageTurnSensitivity.set(PageTurnSensitivity.LOWEST)
+                swipe(viewer.pager, mode, distance = 0.1f, duration = 400)
+            }
+            SystemClock.sleep(500)
+            scenario.onActivity {
+                assertEquals(initialItem, viewer.pager.currentItem)
+                it.readerPreferences.pageTurnSensitivity.set(PageTurnSensitivity.HIGHEST)
+            }
+        }
+        scenario.onActivity {
+            assertEquals(effect, viewer.config.pageTransitionEffect)
+            initialItem = viewer.pager.currentItem
+            viewer.pager.addOnPageChangeListener(object : ViewPager.SimpleOnPageChangeListener() {
+                override fun onPageScrollStateChanged(state: Int) {
+                    states += state
+                }
+            })
+            swipe(
+                viewer.pager,
+                mode,
+                distance = if (checkSensitivity) 0.1f else 0.6f,
+                duration = if (checkSensitivity) 400 else 240,
+                beforeRelease = {
+                    if (effect == PageTransitionEffect.NONE || effect == PageTransitionEffect.CURL) {
+                        assertEquals(initialItem, viewer.pager.currentItem)
+                        assertFalse(states.contains(ViewPager.SCROLL_STATE_DRAGGING))
+                    } else {
+                        assertTrue(states.contains(ViewPager.SCROLL_STATE_DRAGGING))
+                    }
+                },
+            )
+            if (effect == PageTransitionEffect.CURL) {
+                val controller = PagerViewer::class.java.getDeclaredField("pageFlipController")
+                    .apply { isAccessible = true }.get(viewer) as ComicPageFlipController
+                assertTrue(controller.isRunning)
+            }
+        }
+        await(scenario, "One comic page turn") { viewer.pager.currentItem == initialItem + delta }
+        SystemClock.sleep(500)
+        scenario.onActivity {
+            assertEquals(initialItem + delta, viewer.pager.currentItem)
+            if (effect == PageTransitionEffect.NONE) {
+                assertFalse(states.contains(ViewPager.SCROLL_STATE_SETTLING))
+            }
+        }
+    }
+
+    private fun withComic(
+        mode: ReadingMode,
+        effect: PageTransitionEffect,
+        eInk: Boolean = false,
+        retainZoom: Boolean = false,
+        test: (ActivityScenario<ReaderActivity>, PagerViewer) -> Unit,
     ): Unit = runBlocking(Dispatchers.IO) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         assertEquals("app.koharia.dev.devicefixture", context.packageName)
@@ -104,17 +381,26 @@ class ComicSwipeTransitionDeviceTest {
             check(Injekt.get<SourceManager>().get(sourceId) != null)
             override(preferences.persistReaderSettingsChanges, false)
             override(preferences.pageLayout, PageLayout.SINGLE_PAGE.value)
+            override(preferences.dualPageSplitPaged, false)
+            override(preferences.retainZoomBetweenPages, retainZoom)
+            override(preferences.alwaysShowChapterTransition, true)
+            override(preferences.zoomStart, 1)
+            override(preferences.navigateToPan, retainZoom && !eInk)
             override(preferences.pagerPageTransitionEffect, effect.value)
             override(preferences.swipePageTurns, true)
             override(preferences.pageTurnSensitivity, PageTurnSensitivity.NORMAL)
             override(preferences.imageScaleType, SubsamplingScaleImageView.SCALE_TYPE_CENTER_INSIDE)
-            override(preferences.landscapeZoom, false)
+            override(preferences.landscapeZoom, retainZoom)
             override(preferences.cropBorders, false)
             override(Injekt.get<EInkPreferences>().enabled, eInk)
             val comic = File(directory, "swipe-fixture.cbz")
             ZipOutputStream(comic.outputStream()).use { zip ->
                 repeat(5) { index ->
-                    val bitmap = Bitmap.createBitmap(600, 900, Bitmap.Config.ARGB_8888)
+                    val bitmap = when {
+                        retainZoom && index == 2 -> Bitmap.createBitmap(900, 1800, Bitmap.Config.ARGB_8888)
+                        retainZoom && index == 3 -> Bitmap.createBitmap(1200, 600, Bitmap.Config.ARGB_8888)
+                        else -> Bitmap.createBitmap(600, 900, Bitmap.Config.ARGB_8888)
+                    }
                     bitmap.eraseColor(if (index % 2 == 0) Color.WHITE else Color.LTGRAY)
                     try {
                         zip.putNextEntry(ZipEntry("$index.png"))
@@ -137,16 +423,17 @@ class ComicSwipeTransitionDeviceTest {
                 ),
             ).single()
             mangaId = manga.id
+            val issues = if (retainZoom) listOf(comic, comic.copyTo(File(directory, "next.cbz"))) else listOf(comic)
             val chapter = Injekt.get<ChapterRepository>().addAll(
-                listOf(
+                issues.mapIndexed { index, file ->
                     Chapter.create().copy(
                         mangaId = manga.id,
-                        url = IncomingMediaSessionLocator.chapterUrl(sourceId, sessionId, comic.name),
-                        name = "Swipe fixture",
-                        chapterNumber = 1.0,
-                    ),
-                ),
-            ).single()
+                        url = IncomingMediaSessionLocator.chapterUrl(sourceId, sessionId, file.name),
+                        name = "Swipe fixture ${index + 1}",
+                        chapterNumber = index + 1.0,
+                    )
+                },
+            ).first()
             ActivityScenario.launch<ReaderActivity>(
                 ReaderActivity.newIntent(context, manga.id, chapter.id, sourceId, pageIndex = 1),
             ).use { scenario ->
@@ -159,57 +446,7 @@ class ComicSwipeTransitionDeviceTest {
                     viewer.pager.children.filterIsInstance<PagerPageHolder>()
                         .firstOrNull { it.slot == slot }?.isTransitionTargetReady() == true
                 }
-                val states = mutableListOf<Int>()
-                var initialItem = 0
-                val delta = if (mode == ReadingMode.RIGHT_TO_LEFT) -1 else 1
-                if (checkSensitivity) {
-                    scenario.onActivity {
-                        initialItem = viewer.pager.currentItem
-                        it.readerPreferences.pageTurnSensitivity.set(PageTurnSensitivity.LOWEST)
-                        swipe(viewer.pager, mode, distance = 0.1f, duration = 400)
-                    }
-                    SystemClock.sleep(500)
-                    scenario.onActivity {
-                        assertEquals(initialItem, viewer.pager.currentItem)
-                        it.readerPreferences.pageTurnSensitivity.set(PageTurnSensitivity.HIGHEST)
-                    }
-                }
-                scenario.onActivity {
-                    assertEquals(effect, viewer.config.pageTransitionEffect)
-                    initialItem = viewer.pager.currentItem
-                    viewer.pager.addOnPageChangeListener(object : ViewPager.SimpleOnPageChangeListener() {
-                        override fun onPageScrollStateChanged(state: Int) {
-                            states += state
-                        }
-                    })
-                    swipe(
-                        viewer.pager,
-                        mode,
-                        distance = if (checkSensitivity) 0.1f else 0.6f,
-                        duration = if (checkSensitivity) 400 else 240,
-                        beforeRelease = {
-                            if (effect == PageTransitionEffect.NONE || effect == PageTransitionEffect.CURL) {
-                                assertEquals(initialItem, viewer.pager.currentItem)
-                                assertFalse(states.contains(ViewPager.SCROLL_STATE_DRAGGING))
-                            } else {
-                                assertTrue(states.contains(ViewPager.SCROLL_STATE_DRAGGING))
-                            }
-                        },
-                    )
-                    if (effect == PageTransitionEffect.CURL) {
-                        val controller = PagerViewer::class.java.getDeclaredField("pageFlipController")
-                            .apply { isAccessible = true }.get(viewer) as ComicPageFlipController
-                        assertTrue(controller.isRunning)
-                    }
-                }
-                await(scenario, "One comic page turn") { viewer.pager.currentItem == initialItem + delta }
-                SystemClock.sleep(500)
-                scenario.onActivity {
-                    assertEquals(initialItem + delta, viewer.pager.currentItem)
-                    if (effect == PageTransitionEffect.NONE) {
-                        assertFalse(states.contains(ViewPager.SCROLL_STATE_SETTLING))
-                    }
-                }
+                test(scenario, viewer)
             }
         } finally {
             mangaId?.let { repository.deleteMangaById(it) }

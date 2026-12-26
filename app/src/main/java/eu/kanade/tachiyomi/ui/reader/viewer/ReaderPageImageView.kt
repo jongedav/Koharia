@@ -32,6 +32,8 @@ import com.davemorrissey.labs.subscaleview.ImageSource
 import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView
 import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView.EASE_IN_OUT_QUAD
 import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView.EASE_OUT_QUAD
+import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView.ORIGIN_DOUBLE_TAP_ZOOM
+import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView.ORIGIN_TOUCH
 import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView.SCALE_TYPE_CENTER_INSIDE
 import com.github.chrisbanes.photoview.PhotoView
 import eu.kanade.domain.base.BasePreferences
@@ -97,6 +99,44 @@ open class ReaderPageImageView @JvmOverloads constructor(
 
     private var config: Config? = null
     private var pendingLandscapeZoom: Runnable? = null
+
+    protected open val retainedZoom: Float? get() = null
+
+    protected open fun onManualZoomChanged(scale: Float, fit: Float) {}
+
+    internal fun applyRetainedZoom() {
+        val multiplier = retainedZoom ?: return
+        val image = pageView as? SubsamplingScaleImageView ?: return
+        if (!image.isReady) return
+        val anchor = when (config?.zoomStartPosition) {
+            ZoomStartPosition.LEFT -> PointF(0f, 0f)
+            ZoomStartPosition.RIGHT -> PointF(image.sWidth.toFloat(), 0f)
+            ZoomStartPosition.CENTER -> PointF(image.sWidth / 2f, image.sHeight / 2f)
+            null -> return
+        }
+        image.setRelativeZoom(multiplier, anchor)
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        val image = pageView as? SubsamplingScaleImageView
+        val resized = image != null && image.isReady && (image.width != width || image.height != height)
+        val multiplier = if (resized) retainedZoom else null
+        val center = if (multiplier != null && multiplier > 1f) image?.center else null
+        super.onLayout(changed, left, top, right, bottom)
+        if (center != null && image != null && multiplier != null) {
+            // A resize changes the fit, but the reader is still on the same part of the page.
+            image.setRelativeZoom(multiplier, center)
+        }
+    }
+
+    private fun SubsamplingScaleImageView.setRelativeZoom(multiplier: Float, anchor: PointF) {
+        val fit = minScale
+        if (!fit.isFinite() || fit <= 0f) return
+        cancelLandscapeZoom()
+        // A preloaded holder may have been resized since it became ready.
+        setZoomLimits(fit)
+        setScaleAndCenter((fit * multiplier).coerceAtMost(maxScale), anchor)
+    }
 
     private fun cancelLandscapeZoom() {
         pendingLandscapeZoom?.let(::removeCallbacks)
@@ -176,11 +216,14 @@ open class ReaderPageImageView @JvmOverloads constructor(
             imageConfig.landscapeZoom &&
             imageConfig.minimumScaleType == SCALE_TYPE_CENTER_INSIDE &&
             sWidth > sHeight &&
-            scale == minScale
+            scale == minScale &&
+            (retainedZoom ?: 1f) <= 1f
         ) {
             val zoom = Runnable {
                 pendingLandscapeZoom = null
-                if (pageView !== this || !isAttachedToWindow || !isReady || !isVisible || scale != minScale) {
+                if (pageView !== this || !isAttachedToWindow || !isReady || !isVisible || scale != minScale ||
+                    (retainedZoom ?: 1f) > 1f
+                ) {
                     return@Runnable
                 }
                 val point = when (imageConfig.zoomStartPosition) {
@@ -418,6 +461,9 @@ open class ReaderPageImageView @JvmOverloads constructor(
             setOnStateChangedListener(
                 object : SubsamplingScaleImageView.OnStateChangedListener {
                     override fun onScaleChanged(newScale: Float, origin: Int) {
+                        if (origin == ORIGIN_TOUCH || origin == ORIGIN_DOUBLE_TAP_ZOOM) {
+                            onManualZoomChanged(newScale, minScale)
+                        }
                         this@ReaderPageImageView.onScaleChanged(newScale)
                     }
 
@@ -465,11 +511,17 @@ open class ReaderPageImageView @JvmOverloads constructor(
         addView(pageView, MATCH_PARENT, MATCH_PARENT)
     }
 
-    private fun SubsamplingScaleImageView.setupZoom(config: Config?) {
-        // 5x zoom
-        maxScale = scale * MAX_ZOOM_SCALE
-        setDoubleTapZoomScale(scale * 2)
+    private fun SubsamplingScaleImageView.setZoomLimits(fit: Float) {
+        maxScale = fit * MAX_ZOOM_SCALE
+        setDoubleTapZoomScale(fit * 2)
+    }
 
+    private fun SubsamplingScaleImageView.setupZoom(config: Config?) {
+        if (retainedZoom != null) {
+            applyRetainedZoom()
+            return
+        }
+        setZoomLimits(scale)
         when (config?.zoomStartPosition) {
             ZoomStartPosition.LEFT -> setScaleAndCenter(scale, PointF(0F, 0F))
             ZoomStartPosition.RIGHT -> setScaleAndCenter(scale, PointF(sWidth.toFloat(), 0F))
