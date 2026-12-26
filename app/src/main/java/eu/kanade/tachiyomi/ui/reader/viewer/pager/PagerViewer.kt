@@ -98,32 +98,20 @@ abstract class PagerViewer(val activity: ReaderActivity) : Viewer {
     private var slideStart: Int? = null
     private var zoomSlide: ZoomSlide? = null
 
-    private class ZoomSlide(val from: PagerPageHolder, val to: PagerPageHolder, val start: Int) {
-        private var finishImmediately = false
-
-        fun update(scroll: Int, animate: Boolean) {
-            // The pager still owns the pending selection and idle callback. Keep the selected
-            // page stationary while its native scroller finishes after a motion policy change.
-            if (!animate) finishImmediately = true
-            val offset = if (finishImmediately) {
-                (scroll - to.left).toFloat()
-            } else {
-                PagerZoomPolicy.slideOffset(start, to.left, scroll)
-            }
-            from.translationX = offset
-            to.translationX = offset
-        }
-
-        fun clear() {
-            from.translationX = 0f
-            to.translationX = 0f
-        }
-    }
-
     private fun clearZoomSlide() {
         zoomSlide?.clear()
         zoomSlide = null
         slideStart = null
+    }
+
+    private fun beginZoomSlide(target: PagerSlot.Pages): ZoomSlide? {
+        val source = currentSlot as? PagerSlot.Pages ?: return null
+        val zoom = retainedZoom ?: return null
+        if (!usesZoomedSlide() || !canRetainZoom(source) || !canRetainZoom(target)) return null
+        if (kotlin.math.abs(adapter.positionOf(source.first) - adapter.positionOf(target.first)) != 1) return null
+        val from = getPageHolder(source.first) ?: return null
+        val to = getPageHolder(target.first) ?: return null
+        return ZoomSlide.create(from, to, zoom)
     }
 
     private val prepareZoomedNeighbors = Runnable {
@@ -150,6 +138,13 @@ abstract class PagerViewer(val activity: ReaderActivity) : Viewer {
         if (!isIdle || !usesZoomedSlide() || !canRetainZoom(slot)) return
         val index = adapter.positionOf(slot.first)
         if (index >= 0 && kotlin.math.abs(index - pager.currentItem) == 1) scheduleZoomPreparation()
+    }
+
+    internal fun onSlideImageReady(holder: PagerPageHolder) {
+        // onReady runs before the first image draw. Replace the pending anchor with
+        // the current slide position if this holder finished loading during the turn.
+        val slide = zoomSlide ?: return
+        if (slide.to === holder) slide.update(pager.scrollX, shouldAnimatePageTurn())
     }
 
     private fun cancelZoomPreparation() {
@@ -266,13 +261,17 @@ abstract class PagerViewer(val activity: ReaderActivity) : Viewer {
 
     private val pagerListener = object : ViewPager.SimpleOnPageChangeListener() {
         override fun onPageScrolled(position: Int, positionOffset: Float, positionOffsetPixels: Int) {
-            zoomSlide?.update(pager.scrollX, shouldAnimatePageTurn())
             // A native drag exposes the next holder before ViewPager commits the selection.
-            if (!userDragSelectionPending || retainedZoom == null || positionOffsetPixels == 0) return
-            val target = adapter.slots.getOrNull(if (position == pager.currentItem) position + 1 else position)
-            if (target !is PagerSlot.Pages || target == currentSlot || target == dragPreview) return
-            dragPreview = target
-            getPageHolder(target.first)?.applyRetainedZoom()
+            if (userDragSelectionPending && retainedZoom != null && positionOffsetPixels != 0) {
+                val target = adapter.slots.getOrNull(if (position == pager.currentItem) position + 1 else position)
+                if (target is PagerSlot.Pages && target != currentSlot && target != dragPreview) {
+                    clearZoomSlide()
+                    dragPreview = target
+                    zoomSlide = beginZoomSlide(target)
+                    if (zoomSlide == null) getPageHolder(target.first)?.applyRetainedZoom()
+                }
+            }
+            zoomSlide?.update(pager.scrollX, shouldAnimatePageTurn())
         }
 
         override fun onPageSelected(position: Int) {
@@ -314,9 +313,10 @@ abstract class PagerViewer(val activity: ReaderActivity) : Viewer {
         }
 
         override fun onPageScrollStateChanged(state: Int) {
-            clearZoomSlide()
             if (state == ViewPager.SCROLL_STATE_SETTLING && usesZoomedSlide()) {
                 slideStart = pager.scrollX
+            } else {
+                clearZoomSlide()
             }
             if (eu.kanade.tachiyomi.BuildConfig.DEBUG &&
                 android.util.Log.isLoggable("PagerInputTrace", android.util.Log.DEBUG)
@@ -558,20 +558,21 @@ abstract class PagerViewer(val activity: ReaderActivity) : Viewer {
             }
             val needsZoom = slot != currentSlot && slot != dragPreview
             val start = slideStart
-            if (start != null && cause == PageChangeCause.USER_NAVIGATION && previousPage != null &&
-                slot is PagerSlot.Pages && canRetainZoom(slot) && usesZoomedSlide()
-            ) {
-                val from = getPageHolder(previousPage)
-                val to = getPageHolder(slot.first)
-                if (from != null && to != null && from.isStaticImage && to.isStaticImage) {
-                    zoomSlide = ZoomSlide(from, to, start)
+            if (start != null && cause == PageChangeCause.USER_NAVIGATION && slot is PagerSlot.Pages) {
+                if (zoomSlide?.to?.slot != slot) {
+                    clearZoomSlide()
+                    zoomSlide = beginZoomSlide(slot)
                 }
+                zoomSlide?.settle(start)
+                zoomSlide?.update(pager.scrollX, shouldAnimatePageTurn())
             }
             currentSlot = slot
             dragPreview = null
             when (slot) {
                 is PagerSlot.Pages -> {
-                    if (needsZoom && retainedZoom != null) getPageHolder(slot.first)?.applyRetainedZoom()
+                    if (needsZoom && retainedZoom != null && zoomSlide == null) {
+                        getPageHolder(slot.first)?.applyRetainedZoom()
+                    }
                     val selectionAnchor = when (cause) {
                         PageChangeCause.USER_NAVIGATION -> slot.progressPage.also {
                             pendingProgressCommitAnchor = it

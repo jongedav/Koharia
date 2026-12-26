@@ -4,6 +4,20 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 
 internal object PagerZoomPolicy {
+    // Work in source coordinates. Each page has its own travel even at the same relative zoom.
+    class VerticalRange(imageHeight: Int, viewportHeight: Int, scale: Float) {
+        private val travel = (imageHeight - viewportHeight / scale).coerceAtLeast(0f)
+        private val top = (imageHeight - travel) / 2f
+
+        fun position(center: Float): Float = if (travel == 0f) {
+            0.5f
+        } else {
+            ((center - top) / travel).coerceIn(0f, 1f)
+        }
+
+        fun center(position: Float): Float = top + position * travel
+    }
+
     // DirectionalViewPager settles with a quintic ease-out. Limit the initial acceleration
     // without extending its duration or introducing a second animation clock.
     fun slideOffset(start: Int, end: Int, scroll: Int): Float {

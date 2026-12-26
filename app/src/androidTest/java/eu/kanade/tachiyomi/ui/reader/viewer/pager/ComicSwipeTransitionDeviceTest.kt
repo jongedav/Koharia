@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.ui.reader.viewer.pager
 
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.PointF
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -13,6 +14,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.viewpager.widget.ViewPager
+import com.davemorrissey.labs.subscaleview.ImageSource
 import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView
 import eu.kanade.domain.ui.EInkPreferences
 import eu.kanade.tachiyomi.source.model.SManga
@@ -76,10 +78,14 @@ class ComicSwipeTransitionDeviceTest {
     @Test
     fun zoomedSlideKeepsBothPagesAlignedRightToLeft() = verifySlideFrames(ReadingMode.RIGHT_TO_LEFT)
 
-    private fun verifySlideFrames(mode: ReadingMode) = withComic(
+    @Test
+    fun zoomedSlideLandsAtConfiguredCenter() = verifySlideFrames(ReadingMode.LEFT_TO_RIGHT, centered = true)
+
+    private fun verifySlideFrames(mode: ReadingMode, centered: Boolean = false) = withComic(
         mode,
         PageTransitionEffect.SLIDE,
         retainZoom = true,
+        zoomStart = if (centered) 4 else 1,
     ) { scenario, viewer ->
         val pager = viewer.pager
         val direction = if (mode == ReadingMode.RIGHT_TO_LEFT) -1 else 1
@@ -94,10 +100,19 @@ class ComicSwipeTransitionDeviceTest {
             val image = checkNotNull(imageAt(viewer, next))
             !viewer.config.navigateToPan && kotlin.math.abs(image.scale / image.minScale - 1.25f) < 0.001f
         }
-        for ((from, to) in listOf(initial to next, next to initial)) {
+        val end = if (centered) 0.5f else 0f
+        var from = initial
+        for (start in listOf(1f, 0.5f, 0f, 1f)) {
+            val to = if (from == initial) next else initial
+            scenario.onActivity { positionVertically(checkNotNull(imageAt(viewer, from)), start) }
+            await(scenario, "Outgoing viewport at $start") {
+                val image = checkNotNull(imageAt(viewer, from))
+                kotlin.math.abs(verticalPosition(image) - start) < 0.005f
+            }
             val travel = mutableListOf<Int>()
             var aligned = true
             var zoomPreserved = true
+            var synchronous = true
             val observer = object : ViewTreeObserver.OnDrawListener {
                 override fun onDraw() {
                     pager.post {
@@ -111,6 +126,12 @@ class ComicSwipeTransitionDeviceTest {
                         zoomPreserved = zoomPreserved &&
                             kotlin.math.abs(source.scale / source.minScale - 1.25f) < 0.001f &&
                             kotlin.math.abs(destination.scale / destination.minScale - 1.25f) < 0.001f
+                        if (offset in 1 until pager.width) {
+                            val expected = start + (end - start) * offset / pager.width
+                            synchronous = synchronous &&
+                                kotlin.math.abs(verticalPosition(source) - expected) < 0.005f &&
+                                kotlin.math.abs(verticalPosition(destination) - expected) < 0.005f
+                        }
                         travel += offset
                     }
                 }
@@ -125,6 +146,8 @@ class ComicSwipeTransitionDeviceTest {
                     assertEquals(to, pager.currentItem)
                     assertTrue("The page edges must stay together", aligned)
                     assertTrue("Both pages must retain magnification", zoomPreserved)
+                    assertTrue("Both viewports must track the visible page edge", synchronous)
+                    assertEquals(end, verticalPosition(checkNotNull(imageAt(viewer, to))), 0.005f)
                     assertTrue(travel.any { it in 1 until pager.width })
                     assertTrue(travel.zipWithNext().all { (a, b) -> a <= b })
                     assertEquals(0f, (checkNotNull(imageAt(viewer, to)).parent as View).translationX, 0f)
@@ -132,7 +155,119 @@ class ComicSwipeTransitionDeviceTest {
             } finally {
                 scenario.onActivity { pager.viewTreeObserver.removeOnDrawListener(observer) }
             }
+            from = to
         }
+    }
+
+    @Test
+    fun canceledSwipeRetracesTheViewportToItsOriginalPosition() = withComic(
+        ReadingMode.LEFT_TO_RIGHT,
+        PageTransitionEffect.SLIDE,
+        retainZoom = true,
+    ) { scenario, viewer ->
+        val pager = viewer.pager
+        val initial = pager.currentItem
+        val next = initial + 1
+        await(scenario, "Preloaded next page") { imageAt(viewer, next)?.isImageLoaded == true }
+        scenario.onActivity {
+            val source = checkNotNull(imageAt(viewer, initial))
+            pinch(source)
+            source.setScaleAndCenter(source.scale, PointF(source.sWidth.toFloat(), source.sHeight.toFloat()))
+        }
+        await(scenario, "Bottom-right corner") {
+            val source = checkNotNull(imageAt(viewer, initial))
+            verticalPosition(source) > 0.995f
+        }
+        val down = SystemClock.uptimeMillis()
+        fun send(action: Int, x: Float) {
+            val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, pager.height / 2f, 0)
+            pager.dispatchTouchEvent(event)
+            event.recycle()
+        }
+        var originalX = 0f
+        var origin = 0
+        val returning = mutableListOf<Int>()
+        var smoothReturn = true
+        val observer = object : ViewTreeObserver.OnDrawListener {
+            override fun onDraw() {
+                pager.post {
+                    val offset = pager.scrollX - origin
+                    val expected = 1f - offset.toFloat() / pager.width
+                    val source = checkNotNull(imageAt(viewer, initial))
+                    smoothReturn = smoothReturn && kotlin.math.abs(verticalPosition(source) - expected) < 0.005f
+                    if (offset > 0) {
+                        val target = checkNotNull(imageAt(viewer, next))
+                        smoothReturn = smoothReturn && kotlin.math.abs(verticalPosition(target) - expected) < 0.005f
+                    }
+                    returning += offset
+                }
+            }
+        }
+        scenario.onActivity {
+            originalX = checkNotNull(imageAt(viewer, initial)?.center).x
+            origin = pager.scrollX
+            send(MotionEvent.ACTION_DOWN, pager.width * 0.8f)
+            for (step in 1..8) send(MotionEvent.ACTION_MOVE, pager.width * (0.8f - step * 0.05f))
+        }
+        try {
+            await(scenario, "Both pages moving before selection") {
+                val progress = (pager.scrollX - origin).toFloat() / pager.width
+                progress > 0f && pager.currentItem == initial &&
+                    kotlin.math.abs(
+                        verticalPosition(checkNotNull(imageAt(viewer, initial))) - (1f - progress),
+                    ) < 0.005f &&
+                    kotlin.math.abs(verticalPosition(checkNotNull(imageAt(viewer, next))) - (1f - progress)) < 0.005f
+            }
+        } finally {
+            scenario.onActivity {
+                pager.viewTreeObserver.addOnDrawListener(observer)
+                send(MotionEvent.ACTION_CANCEL, pager.width * 0.4f)
+            }
+        }
+        await(scenario, "Canceled turn restored") {
+            val source = checkNotNull(imageAt(viewer, initial))
+            pager.currentItem == initial && returning.lastOrNull() == 0 && verticalPosition(source) > 0.995f
+        }
+        scenario.onActivity {
+            pager.viewTreeObserver.removeOnDrawListener(observer)
+            assertTrue("The canceled swipe must retrace the same path", smoothReturn)
+            assertTrue(returning.zipWithNext().all { (a, b) -> a >= b })
+            val source = checkNotNull(imageAt(viewer, initial))
+            assertEquals(originalX, checkNotNull(source.center).x, 1f)
+            assertEquals(1.25f, source.scale / source.minScale, 0.001f)
+        }
+    }
+
+    @Test
+    fun queuedReverseTurnStartsFromTheNewReadingPosition() = withComic(
+        ReadingMode.LEFT_TO_RIGHT,
+        PageTransitionEffect.SLIDE,
+        retainZoom = true,
+    ) { scenario, viewer ->
+        val pager = viewer.pager
+        val initial = pager.currentItem
+        val next = initial + 1
+        await(scenario, "Preloaded next page") { imageAt(viewer, next)?.isImageLoaded == true }
+        scenario.onActivity {
+            it.readerPreferences.navigateToPan.set(false)
+            val source = checkNotNull(imageAt(viewer, initial))
+            pinch(source)
+            positionVertically(source, 1f)
+        }
+        await(scenario, "Bottom edge") {
+            !viewer.config.navigateToPan && verticalPosition(checkNotNull(imageAt(viewer, initial))) > 0.995f
+        }
+        scenario.onActivity {
+            viewer.moveToNext()
+            assertEquals(next, pager.currentItem)
+            viewer.moveToPrevious()
+        }
+        await(scenario, "Reverse turn complete") {
+            val source = checkNotNull(imageAt(viewer, initial))
+            pager.currentItem == initial && pager.scrollX == (source.parent as View).left &&
+                kotlin.math.abs(verticalPosition(source)) < 0.005f
+        }
+        awaitZoom(scenario, viewer, initial, 1.25f)
     }
 
     @Test
@@ -147,16 +282,22 @@ class ComicSwipeTransitionDeviceTest {
         await(scenario, "Preloaded destination") { imageAt(viewer, initial + 1) != null }
         scenario.onActivity {
             it.readerPreferences.navigateToPan.set(false)
-            pinch(checkNotNull(imageAt(viewer, initial)))
+            val source = checkNotNull(imageAt(viewer, initial))
+            pinch(source)
+            positionVertically(source, 1f)
         }
-        await(scenario, "Page turn enabled") { !viewer.config.navigateToPan }
+        await(scenario, "Page turn enabled") {
+            !viewer.config.navigateToPan && verticalPosition(checkNotNull(imageAt(viewer, initial))) > 0.995f
+        }
         scenario.onActivity {
             viewer.moveToNext()
             eInk.enabled.set(true)
         }
         await(scenario, "Immediate E-Ink position") {
-            val target = imageAt(viewer, initial + 1)?.parent as? View ?: return@await false
-            viewer.config.pageTransitionEffect == PageTransitionEffect.NONE && target.x == pager.scrollX.toFloat()
+            val image = imageAt(viewer, initial + 1) ?: return@await false
+            val target = image.parent as View
+            viewer.config.pageTransitionEffect == PageTransitionEffect.NONE && target.x == pager.scrollX.toFloat() &&
+                kotlin.math.abs(verticalPosition(image)) < 0.005f
         }
         awaitZoom(scenario, viewer, initial + 1, 1.25f)
         scenario.onActivity {
@@ -228,7 +369,12 @@ class ComicSwipeTransitionDeviceTest {
     }
 
     @Test
-    fun preloadedPageIsZoomedOnFirstDragFrameBeforeSelection() = withComic(
+    fun preloadedPageIsZoomedOnFirstDragFrameBeforeSelection() = verifyFirstDragFrame(loadDuringDrag = false)
+
+    @Test
+    fun pageLoadedDuringDragStartsAtTheCurrentViewport() = verifyFirstDragFrame(loadDuringDrag = true)
+
+    private fun verifyFirstDragFrame(loadDuringDrag: Boolean) = withComic(
         ReadingMode.LEFT_TO_RIGHT,
         PageTransitionEffect.SLIDE,
         retainZoom = true,
@@ -237,26 +383,42 @@ class ComicSwipeTransitionDeviceTest {
         val initial = pager.currentItem
         await(scenario, "Preloaded destination") { imageAt(viewer, initial + 1) != null }
         var firstFrameZoom: Float? = null
+        var firstFramePosition: Float? = null
         scenario.onActivity {
-            pinch(checkNotNull(imageAt(viewer, initial)))
+            val source = checkNotNull(imageAt(viewer, initial))
+            pinch(source)
+            positionVertically(source, 1f)
+        }
+        await(scenario, "Outgoing bottom edge") {
+            verticalPosition(checkNotNull(imageAt(viewer, initial))) > 0.995f
+        }
+        scenario.onActivity {
             val destination = checkNotNull(imageAt(viewer, initial + 1))
+            if (loadDuringDrag) destination.recycle()
             assertTrue(pager.beginFakeDrag())
             pager.viewTreeObserver.addOnDrawListener(object : ViewTreeObserver.OnDrawListener {
                 override fun onDraw() {
                     // Sample after the image has applied its pending scale during this frame.
                     pager.post {
                         pager.viewTreeObserver.removeOnDrawListener(this)
-                        if (firstFrameZoom == null) firstFrameZoom = destination.scale / destination.minScale
+                        if (firstFrameZoom == null) {
+                            firstFrameZoom = destination.scale / destination.minScale
+                            firstFramePosition = verticalPosition(destination)
+                        }
                     }
                 }
             })
             pager.fakeDragBy(-pager.width / 4f)
+            if (loadDuringDrag) {
+                destination.setImage(ImageSource.bitmap(Bitmap.createBitmap(900, 1800, Bitmap.Config.ARGB_8888)))
+            }
         }
         try {
             await(scenario, "First drag frame") { firstFrameZoom != null }
             scenario.onActivity {
                 assertEquals(initial, pager.currentItem)
                 assertEquals(1.25f, checkNotNull(firstFrameZoom), 0.001f)
+                assertEquals(0.75f, checkNotNull(firstFramePosition), 0.005f)
             }
         } finally {
             scenario.onActivity { pager.endFakeDrag() }
@@ -284,6 +446,11 @@ class ComicSwipeTransitionDeviceTest {
         scenario.onActivity {
             assertEquals(initial, viewer.pager.currentItem)
             swipe(viewer.pager, mode)
+        }
+        // Selection happens at release, before the vertical viewport reaches its anchor.
+        await(scenario, "Swipe settled") {
+            val holder = imageAt(viewer, next)?.parent as? View ?: return@await false
+            viewer.pager.scrollX == holder.left && holder.translationX == 0f
         }
         awaitZoom(scenario, viewer, next, 1.25f)
         scenario.onActivity {
@@ -348,6 +515,18 @@ class ComicSwipeTransitionDeviceTest {
             viewer.moveToPage(checkNotNull(it.viewModel.state.value.currentChapter?.pages).last())
         }
         awaitZoom(scenario, viewer, target + 4, 1f)
+    }
+
+    private fun verticalPosition(image: SubsamplingScaleImageView): Float {
+        val travel = image.sHeight * image.scale - image.height
+        val top = checkNotNull(image.viewToSourceCoord(0f, 0f)).y * image.scale
+        return top / travel
+    }
+
+    private fun positionVertically(image: SubsamplingScaleImageView, position: Float) {
+        val visibleHeight = image.height / image.scale
+        val center = visibleHeight / 2f + (image.sHeight - visibleHeight) * position
+        image.setScaleAndCenter(image.scale, PointF(checkNotNull(image.center).x, center))
     }
 
     private fun imageAt(viewer: PagerViewer, position: Int): SubsamplingScaleImageView? {
@@ -475,6 +654,7 @@ class ComicSwipeTransitionDeviceTest {
         effect: PageTransitionEffect,
         eInk: Boolean = false,
         retainZoom: Boolean = false,
+        zoomStart: Int = 1,
         test: (ActivityScenario<ReaderActivity>, PagerViewer) -> Unit,
     ): Unit = runBlocking(Dispatchers.IO) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -508,7 +688,7 @@ class ComicSwipeTransitionDeviceTest {
             override(preferences.dualPageSplitPaged, false)
             override(preferences.retainZoomBetweenPages, retainZoom)
             override(preferences.alwaysShowChapterTransition, true)
-            override(preferences.zoomStart, 1)
+            override(preferences.zoomStart, zoomStart)
             override(preferences.navigateToPan, retainZoom && !eInk)
             override(preferences.pagerPageTransitionEffect, effect.value)
             override(preferences.swipePageTurns, true)

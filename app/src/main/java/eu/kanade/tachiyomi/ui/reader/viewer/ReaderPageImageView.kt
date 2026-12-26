@@ -109,7 +109,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
 
     protected open fun onBaseImageLoaded() {}
 
-    internal val isStaticImage: Boolean get() = pageView is SubsamplingScaleImageView
+    internal val staticImage: SubsamplingScaleImageView? get() = pageView as? SubsamplingScaleImageView
 
     private data class PreparedViewport(val multiplier: Float, val previous: ImageViewState)
 
@@ -117,15 +117,22 @@ open class ReaderPageImageView @JvmOverloads constructor(
 
     internal fun applyRetainedZoom(multiplier: Float? = retainedZoom) {
         if (multiplier == null) return
-        val image = pageView as? SubsamplingScaleImageView ?: return
-        if (!image.isReady) return
+        val image = staticImage ?: return
+        val target = retainedViewport(multiplier) ?: return
+        image.setScaleAndCenter(target.scale, target.center)
+    }
+
+    internal fun retainedViewport(multiplier: Float): ImageViewState? {
+        val image = staticImage ?: return null
+        if (!image.isReady) return null
         val anchor = when (config?.zoomStartPosition) {
             ZoomStartPosition.LEFT -> PointF(0f, 0f)
             ZoomStartPosition.RIGHT -> PointF(image.sWidth.toFloat(), 0f)
             ZoomStartPosition.CENTER -> PointF(image.sWidth / 2f, image.sHeight / 2f)
-            null -> return
+            null -> return null
         }
-        image.setRelativeZoom(multiplier, anchor)
+        val scale = image.relativeScale(multiplier) ?: return null
+        return ImageViewState(scale, anchor)
     }
 
     internal fun prepareZoomedViewport(multiplier: Float) {
@@ -167,12 +174,17 @@ open class ReaderPageImageView @JvmOverloads constructor(
     }
 
     private fun SubsamplingScaleImageView.setRelativeZoom(multiplier: Float, anchor: PointF) {
+        val scale = relativeScale(multiplier) ?: return
+        setScaleAndCenter(scale, anchor)
+    }
+
+    private fun SubsamplingScaleImageView.relativeScale(multiplier: Float): Float? {
         val fit = minScale
-        if (!fit.isFinite() || fit <= 0f) return
+        if (!fit.isFinite() || fit <= 0f) return null
         cancelLandscapeZoom()
         // A preloaded holder may have been resized since it became ready.
         setZoomLimits(fit)
-        setScaleAndCenter((fit * multiplier).coerceAtMost(maxScale), anchor)
+        return (fit * multiplier).coerceAtMost(maxScale)
     }
 
     private fun cancelLandscapeZoom() {

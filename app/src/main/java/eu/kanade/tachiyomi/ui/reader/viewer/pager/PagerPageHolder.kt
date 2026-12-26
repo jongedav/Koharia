@@ -646,6 +646,7 @@ class PagerPageHolder(
 
     override fun onImageLoaded() {
         super.onImageLoaded()
+        viewer.onSlideImageReady(this)
         if (spreadDisplayed) return
         spreadDisplayed = true
         tracePrefetch("image-ready")
